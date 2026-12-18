@@ -1,0 +1,80 @@
+{
+  "outline_file": "outline_cuh-zct2.json",
+  "depth_center": 15.0,
+  "depth_grip": 24.0,
+  "grip_x": [
+    30.0,
+    54.0
+  ],
+  "grip_y": [
+    -18.0,
+    -50.0
+  ],
+  "edge_round": 0.95,
+  "wall": 1.8,
+  "seam_z": 0.0,
+  "seam_style": "lip",
+  "lip_width": 0.9,
+  "lip_height": 1.5,
+  "screws": [
+    [
+      -36.1,
+      -11.5
+    ],
+    [
+      36.1,
+      -11.5
+    ],
+    [
+      -67.5,
+      -67.7
+    ],
+    [
+      67.5,
+      -67.7
+    ]
+  ],
+  "screw_boss_od": 6.5,
+  "screw_boss_top_from_outer": 6.5,
+  "screw_hole_d": 2.3,
+  "screw_cbore_d": 4.8,
+  "screw_cbore_depth": 3.0,
+  "reset_xy": [
+    -30.6,
+    -12.7
+  ],
+  "reset_d": 1.6,
+  "reset_tube_od": 4.0,
+  "reset_tube_h": 3.0,
+  "trigger_x": [
+    36.2,
+    53.5
+  ],
+  "trigger_y_bottom": -5.6,
+  "trigger_corner_r": 4.0,
+  "lightbar_x": 24.5,
+  "lightbar_y": [
+    -5.9,
+    -3.7
+  ],
+  "usb_x": 5.8,
+  "usb_y": [
+    -8.9,
+    -6.7
+  ],
+  "label_x": 34.0,
+  "label_y": [
+    -42.5,
+    -31.0
+  ],
+  "label_depth": 0.3,
+  "bottom_y": -55.3,
+  "jack_x": 7.0,
+  "jack_z": -2.0,
+  "jack_d": 6.6,
+  "ext_x": -8.0,
+  "ext_z": -1.5,
+  "ext_w": 11.0,
+  "ext_h": 3.6,
+  "ext_r": 0.8
+}

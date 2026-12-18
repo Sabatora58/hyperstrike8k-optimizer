@@ -1,0 +1,46 @@
+# DualShock 4 (CUH-ZCT2J) 背面シェル 3Dモデル
+
+後期型 DualShock 4（CUH-ZCT2 系。CUH-ZCT2J は国内版）の背面シェルの近似モデルと、
+その生成スクリプトです。
+
+| ファイル | 内容 |
+|---|---|
+| `output/ds4_cuh-zct2_back_shell.stl` | 生成済みモデル（mm、水密メッシュ） |
+| `generate_back_shell.py` | パラメトリック生成スクリプト（`PARAMS` を編集して再生成） |
+| `outline_cuh-zct2.json` | 平面輪郭（mm） |
+| `preview/` | レンダリング画像 |
+
+![背面](preview/back_shell_back.png)
+
+## 寸法の根拠と精度
+
+| 項目 | 根拠 | 信頼度 |
+|---|---|---|
+| 平面輪郭（グリップの開き・くびれ） | CUH-ZCT2U の背面写真からトレースし左右対称化、公称最大幅 162 mm にスケール | 写真由来（±1 mm 程度。遠近による歪みを含む） |
+| 背面ネジ4本・リセット穴・ライトバー窓・USB開口・銘板凹みの位置 | 同じ写真からトレース | 同上 |
+| 奥行き（中央 15 mm / グリップ 24 mm）と断面の丸み | 側面写真からの目測 | **推定** |
+| 肉厚 1.8 mm、ネジボス、合わせ面のリブ | 一般的な値 | **推定** |
+| 合わせ目 | 実機は立体的な曲線だが、ここでは平面 (Z=0) で近似 | **実機と異なる** |
+| ツメ、L2/R2 周りの枠、ライトバー/充電基板の取付部、内部リブ | 未モデル化 | — |
+
+このため **現状では純正フロントシェルにそのまま嵌合しません。** 外形と穴位置の確認用・
+設計のたたき台として使い、嵌合させるには実機をノギスか3Dスキャンで測って
+`PARAMS` と輪郭を合わせ込む必要があります。
+
+## 再生成
+
+```
+pip install numpy scipy scikit-image trimesh manifold3d fast-simplification
+python generate_back_shell.py                  # output/ に STL
+python generate_back_shell.py --res 0.25 --print-orient
+python generate_back_shell.py --params my.json # PARAMS の一部を上書き
+```
+
+座標系: X=右（ボタン面から見て）、Y=上（上端が 0）、Z=ボタン面側が +。合わせ面が Z=0。
+
+## 販売を検討する場合の注意
+
+DualShock 4 の形状・名称は Sony Interactive Entertainment の意匠権・商標等の対象に
+なり得ます。純正形状を再現したシェルを販売する前に、権利関係を専門家（弁理士等）に
+確認してください。本モデルにはロゴや銘板表記は含めていません。本データは非公式で、
+Sony とは無関係です。
