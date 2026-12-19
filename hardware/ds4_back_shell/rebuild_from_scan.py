@@ -9,8 +9,10 @@ DualShock 4 (CUH-ZCT2) 背面シェル — 3Dスキャンを計測基準にし�
      （内部のボス・リブ・ツメは除外。外面の端 = 合わせ目の立体曲線）
   3. 外面点を肉厚の半分だけ内側へ寄せた中立面をつくり、左右対称に平均化
   4. 中立面から一定距離の等値面 = 均一肉厚のシェルとしてメッシュ化
-  5. ネジ4か所: 位置を自動検出し、計測寸法（SCREW）で座・筒ボス・座ぐり・貫通穴を作成
-出力: 外面・合わせ目・ネジボスを持つ均一肉厚シェル（ツメ・リブ等は未作成）
+  5. 合わせ目の縁: 外側リップと内側の段の高さを縁に沿って計測し、2段の嵌合形状にする
+  6. ネジ4か所: 位置を自動検出し、計測寸法（SCREW）で座・筒ボス・座ぐり・貫通穴を作成
+  7. ツメ4か所: 計測寸法（CLIPS）を箱形状に単純化して作成
+出力: 外面・段付きの合わせ目・ネジボス・ツメを持つ均一肉厚シェル（リブ・基板取付部は未作成）
 
 スキャンデータ自体はこのリポジトリに含めません。各自で入手して --scan に渡してください。
 
@@ -119,6 +121,43 @@ SCREW = {
 }
 
 
+# ツメ（スナップフィット）の寸法。スキャン断面からの計測値を箱形状に単純化したもの（mm）。
+# 座標は +X 側のもの（-X 側は鏡像）。z は上側ネジの座面（外面）を 0 とした高さ。
+CLIPS = {
+    # トリガー外側の縦長のツメ: 薄い板 + 外向きのフック + 内向きの補強棚
+    # 根元は傾いた壁の肉の中に埋める（z_base = y の両端での根元高さ。外面には出さない）
+    "side_tab":   {"x": [59.0, 59.9], "y": [-16.6, -10.0], "z_base": [4.4, 6.6], "z_top": 25.3},
+    "side_hook":  {"x_out": 1.0, "y": [-15.6, -11.0], "z_catch": 18.1, "z_top": 22.3},
+    "side_shelf": {"x": [56.5, 59.0], "y": [-16.6, -12.3], "z": [15.6, 17.2]},
+    # 下端中央の受け壁: 縁の内側に立つ壁 + 一段高い部分 + 端の柱
+    "bottom_wall":  {"x": [15.2, 27.6], "y": [-52.6, -51.5], "z": [2.7, 11.8]},
+    "bottom_raise": {"x": [22.3, 27.6], "y": [-52.6, -51.5], "z": [11.0, 12.8]},
+    "bottom_post":  {"x": [15.0, 16.2], "y": [-52.8, -51.3], "z": [2.7, 14.3]},
+}
+
+
+def clip_solids(z_datum):
+    """CLIPS から左右のツメ形状（Manifold のリスト）を作る。"""
+    import manifold3d as m3d
+
+    def box(c):
+        (x0, x1), (y0, y1), (z0, z1) = c["x"], c["y"], c["z"]
+        return m3d.Manifold.cube([x1 - x0, y1 - y0, z1 - z0]).translate([x0, y0, z0 + z_datum])
+
+    parts = [box(CLIPS[k]) for k in ("side_shelf", "bottom_wall", "bottom_raise", "bottom_post")]
+    hk, tab = CLIPS["side_hook"], CLIPS["side_tab"]
+    tp = [[x, y, z + z_datum] for x in tab["x"] for y, zb in zip(tab["y"], tab["z_base"]) for z in (zb, tab["z_top"])]
+    parts.append(m3d.Manifold.hull_points(np.array(tp, float)))  # 根元が壁の傾きに沿う板
+    x1 = tab["x"][1]
+    pts = [[x1 - 0.2, y, z] for y in hk["y"] for z in (hk["z_catch"], hk["z_top"])]
+    pts += [[x1 + hk["x_out"], y, z] for y in hk["y"] for z in (hk["z_catch"], hk["z_catch"] + 0.5)]
+    pts = np.array(pts, float)
+    pts[:, 2] += z_datum
+    parts.append(m3d.Manifold.hull_points(pts))               # 受け面が平らで上が斜めのフック
+    solid = m3d.Manifold.batch_boolean(parts, m3d.OpType.Add)
+    return solid + solid.mirror([1, 0, 0])
+
+
 def screw_sites(p, n, outer):
     """ネジ穴の位置を検出して左右対称化。戻り値: [(x, y, 外面座面の z, 'upper'|'lower'), ...]"""
     holes = find_small_holes(p, max_area=4.5)        # ネジ穴のみ（USB 開口などを除外）
@@ -194,6 +233,70 @@ def classify_outer(p, n, dirs, px=0.35, tol=0.45):
     return vis
 
 
+def on_convex_hull(p_all, x, nrm, tol=1.0, min_dot=0.7):
+    """点 x が部品全体の凸包の表面上にあり、法線が凸包の面と同じ向きかを判定する。
+
+    グリップ先端のように前側へ回り込む外面は凸包上にある。内部のリブやボスは凸包の内側か、
+    前面の開口をふさぐ面の近くにあっても法線の向きが合わないので除外される。"""
+    from scipy.spatial import ConvexHull
+    rng = np.random.default_rng(0)
+    hull = ConvexHull(p_all[rng.choice(len(p_all), min(100000, len(p_all)), replace=False)])
+    eq = np.unique(np.round(hull.equations, 6), axis=0)
+    A, b = eq[:, :3], eq[:, 3]
+    ok = np.zeros(len(x), bool)
+    chunk = max(1000, int(2e7 / len(A)))                    # メモリ使用量を抑える
+    for i in range(0, len(x), chunk):
+        dist = x[i:i + chunk] @ A.T + b                       # 凸包内部で負
+        j = dist.argmax(1)
+        near = dist[np.arange(len(j)), j] > -tol
+        # 前面の開口をふさぐ面（法線がほぼ +Z）に乗る点は、縁の頂部などなので除外
+        ok[i:i + chunk] = near & ((nrm[i:i + chunk] * A[j]).sum(1) > min_dot) & (A[j, 2] < 0.85)
+    return ok
+
+
+def is_thin_wall(tree, n_all, x, nrm, max_wall=2.9, step=0.2, tol=0.3):
+    """法線の逆向きへ max_wall 以内に、逆向きの面（壁の裏面）があるかを点群で判定する。
+
+    縁の頂部や段の面は、逆向きに進むと壁の中を壁沿いに進むだけなので偽になる。"""
+    res = np.zeros(len(x), bool)
+    act = np.arange(len(x))
+    t = 0.7
+    while t <= max_wall and len(act):
+        d, j = tree.query(x[act] - nrm[act] * t, distance_upper_bound=tol, workers=-1)
+        hit = np.isfinite(d)
+        opp = np.zeros(len(act), bool)
+        opp[hit] = (n_all[j[hit]] * nrm[act[hit]]).sum(1) < -0.5
+        res[act[opp]] = True
+        act = act[~opp]
+        t += step
+    return res
+
+
+def grow_skin(p, n, skin, cand, step=0.7, min_dot=0.85, max_iter=60):
+    """外面を連続性で広げる。前側へ回り込む面（グリップ先端など）を拾うための処理。
+
+    cand: 側方〜やや前方からも見える点。既存の外面点のすぐ隣にあり、法線の向きが
+    ほぼ同じ候補だけを順に取り込む（壁の裏側は法線が逆なので取り込まれない）。"""
+    skin = skin.copy()
+    todo = np.nonzero(cand & ~skin)[0]
+    front = np.nonzero(skin)[0]
+    rng = np.random.default_rng(0)
+    for _ in range(max_iter):
+        if len(todo) == 0 or len(front) == 0:
+            break
+        if len(front) > 400000:
+            front = rng.choice(front, 400000, replace=False)
+        d, j = cKDTree(p[front]).query(p[todo], distance_upper_bound=step, workers=-1)
+        ok = np.isfinite(d)
+        ok[ok] = (n[todo[ok]] * n[front[j[ok]]]).sum(1) > min_dot
+        if not ok.any():
+            break
+        new = todo[ok]
+        skin[new] = True
+        front, todo = new, todo[~ok]
+    return skin
+
+
 def measure_wall(p, n, outer, sample=30000, seed=0):
     """外面点から法線の逆向きに、最寄りの内面までの距離（肉厚）の分布を測る。"""
     rng = np.random.default_rng(seed)
@@ -235,36 +338,145 @@ def open_point_set(p, r=1.8, keep_frac=0.72, grow=0.8, ref=400000, seed=0):
     return np.isfinite(d)
 
 
-def build_shell(mid, wall, res, smooth_mm=0.35):
-    """中立面の点群 mid から一定距離 wall/2 の等値面をメッシュ化（左右対称に平均）。"""
-    half = wall / 2
-    band = half + 3 * res + 2 * smooth_mm
-    lo = mid.min(0) - band - 2 * res
-    lo[0] = -(np.abs(mid[:, 0]).max() + band + 2 * res)             # X は原点対称のグリッドに
-    hi = mid.max(0) + band + 2 * res
-    hi[0] = -lo[0]
-    shape = np.ceil((hi - lo) / res).astype(int) + 1
-    shape[0] += (shape[0] + 1) % 2                                   # X を奇数にして中心を格子点に
-    lo[0] = -(shape[0] - 1) / 2 * res
-    log(f"grid {tuple(shape)} = {np.prod(shape) / 1e6:.1f}M voxels @ {res} mm")
+def knn_smooth_normals(q, nrm, k=40):
+    """近傍 k 点で法線を平均（スキャン表面のシボ・ノイズを均す）。"""
+    _, idx = cKDTree(q).query(q, k=k, workers=-1)
+    m = nrm[idx].mean(1)
+    return m / np.linalg.norm(m, axis=1, keepdims=True)
 
+
+def skin_edge_points(q, k=48, thresh=0.25):
+    """外面点群の端（= 合わせ目や開口の縁）にある点を返す。近傍重心が片側に寄る点が端。"""
+    d, idx = cKDTree(q).query(q, k=k, workers=-1)
+    off = np.linalg.norm(q - q[idx].mean(1), axis=1) / d[:, -1]
+    return off > thresh
+
+
+class RimModel:
+    """縁の断面を (u, h) 座標で扱う。
+
+    u: 外面からの深さ（壁の厚み方向）, h: 外面の端を 0 とした壁沿いの高さ（端より先が正）。
+    スキャンの縁を同じ座標で測り、場所ごとに「外側リップの高さ h_o」と
+    「内側の段の高さ h_i」を求めて、再構築時の切り取り高さとして使う。"""
+
+    def __init__(self, skin_p, skin_n, wall, max_pts=1500000, seed=0):
+        rng = np.random.default_rng(seed)
+        if len(skin_p) > max_pts:
+            sel = rng.choice(len(skin_p), max_pts, replace=False)
+            skin_p, skin_n = skin_p[sel], skin_n[sel]
+        self.q = skin_p
+        self.nq = knn_smooth_normals(skin_p, skin_n)
+        self.tree = cKDTree(self.q)
+        self.wall = wall
+        edge = skin_edge_points(self.q)
+        self.edge_p = self.q[edge]
+        self.edge_tree = cKDTree(self.edge_p)
+        self.b, _ = self.edge_tree.query(self.q, workers=-1)      # 各外面点から端までの距離
+        log(f"skin points {len(self.q):,}, edge points {edge.sum():,}")
+        # 縁に沿った計測ステーション（端点を 1.5 mm 格子でまとめる）
+        key = np.floor(self.edge_p / 1.5).astype(np.int64)
+        _, inv = np.unique(key, axis=0, return_inverse=True)
+        self.edge_station = inv.ravel()
+        self.n_st = int(self.edge_station.max()) + 1
+        cnt = np.bincount(self.edge_station, minlength=self.n_st)[:, None]
+        self.st_c = np.stack([np.bincount(self.edge_station, self.edge_p[:, i], self.n_st) for i in range(3)], 1) / cnt
+        self.h_o = np.zeros(self.n_st)
+        self.h_i = np.zeros(self.n_st)
+        self.u_split = wall / 2
+
+    def coords(self, x, return_index=False):
+        """点 x の (u, h, ステーション番号)。"""
+        _, i = self.tree.query(x, workers=-1)
+        d = x - self.q[i]
+        u = -(d * self.nq[i]).sum(1)
+        e = np.linalg.norm(d + u[:, None] * self.nq[i], axis=1)
+        _, j = self.edge_tree.query(x, workers=-1)
+        if return_index:
+            return u, e - self.b[i], self.edge_station[j], i
+        return u, e - self.b[i], self.edge_station[j]
+
+    def measure(self, scan_p, scan_n, reach=3.5):
+        """スキャン全点のうち縁付近の点から、ステーションごとの h_o / h_i と段の位置 u_split を測る。"""
+        d, _ = self.edge_tree.query(scan_p, workers=-1, distance_upper_bound=reach)
+        near = np.isfinite(d)
+        x = scan_p[near]
+        u, h, st, qi = self.coords(x, return_index=True)
+        # 壁の厚み方向を向いた面（内壁・外壁）を除き、壁沿い方向を向いた面（頂部・段の面）だけ使う
+        top_face = np.abs((scan_n[near] * self.nq[qi]).sum(1)) < 0.5
+        w = self.wall
+        h_o = np.full(self.n_st, np.nan)
+        h_i = np.full(self.n_st, np.nan)
+        order = np.argsort(st, kind="stable")
+        u, h, st, top_face = u[order], h[order], st[order], top_face[order]
+        bounds = np.searchsorted(st, np.arange(self.n_st + 1))
+        for k in range(self.n_st):
+            sl = slice(bounds[k], bounds[k + 1])
+            uu, hh, tf = u[sl], h[sl], top_face[sl]
+            o = hh[tf & (uu > -0.2) & (uu < 0.4 * w)]                    # 外側リップの頂部
+            i = hh[tf & (uu > 0.65 * w) & (uu < 0.92 * w) & (hh > -1.5)]  # 内側の段の面
+            if len(o) >= 15:
+                h_o[k] = np.percentile(o, 92)
+            if len(i) >= 15:
+                h_i[k] = np.median(i)
+        # 欠測は近傍から補い、縁に沿って中央値で平滑化（ツメ・リブなど局所的な突出を除く）
+        st_tree = cKDTree(self.st_c)
+        nb = st_tree.query_ball_point(self.st_c, 6.0)
+        for arr in (h_o, h_i):
+            sm = np.array([np.nanmedian(arr[j]) if np.isfinite(arr[j]).any() else 0.0 for j in nb])
+            arr[:] = sm
+        h_o = np.clip(h_o, 0.0, 1.2)
+        step = h_o - np.minimum(np.clip(h_i, -1.2, 1.2), h_o)
+        has = step > 0.3
+        # 段のある区間は段差を妥当な範囲に収め、ない区間は平らな縁にする（局所的な凹凸を作らない）
+        step = np.where(has, np.clip(step, 0.4, 1.0), 0.0)
+        step = np.array([np.median(step[j]) for j in nb])
+        has = step > 0.2
+        h_i = h_o - step
+        # 段の位置: 段の立ち面にある点の u の中央値
+        ms = has[st] & (h > h_i[st] + 0.15) & (h < h_o[st] - 0.15) & (u > 0.25 * w) & (u < 0.8 * w)
+        if ms.sum() > 500:
+            self.u_split = float(np.median(u[ms]))
+        self.h_o, self.h_i = h_o, h_i
+        log(f"rim stations {self.n_st}: step present at {has.mean() * 100:.0f}% of the edge; "
+            f"where present: lip top h_o median {np.median(h_o[has]):.2f}, step height median {np.median(step[has]):.2f} "
+            f"(p10 {np.percentile(step[has], 10):.2f}, p90 {np.percentile(step[has], 90):.2f}), "
+            f"lip width u_split {self.u_split:.2f} mm")
+        return has
+
+    def field(self, x):
+        """陰関数 F(x) < 0 が実体。外面・内面・縁の2段形状を表す。"""
+        u, h, st = self.coords(x)
+        H = np.where(u < self.u_split, self.h_o[st], self.h_i[st])
+        return np.maximum(np.maximum(-u, u - self.wall), h - H)
+
+
+def build_shell(rim, res, smooth_mm=0.3):
+    """RimModel の陰関数を格子評価し、左右対称に平均してメッシュ化。"""
+    band = rim.wall + 1.5
+    lo = rim.q.min(0) - band - 2 * res
+    hi = rim.q.max(0) + band + 2 * res
+    hi[0] = max(-lo[0], hi[0])
+    shape = np.ceil((hi - lo) / res).astype(int) + 1
+    shape[0] = 2 * int(np.ceil(hi[0] / res)) + 3                    # X は原点対称・奇数
+    lo[0] = -(shape[0] - 1) / 2 * res
+    log(f"grid {tuple(int(v) for v in shape)} = {np.prod(shape) / 1e6:.1f}M voxels @ {res} mm")
     occ = np.zeros(shape, bool)
-    ijk = np.rint((mid - lo) / res).astype(np.int32)
+    ijk = np.rint((rim.q - lo) / res).astype(np.int32)
     occ[ijk[:, 0], ijk[:, 1], ijk[:, 2]] = True
     occ |= occ[::-1]
     near = ndimage.distance_transform_edt(~occ) * res <= band
-    D = np.full(shape, band, np.float32)
+    del occ
+    F = np.full(shape, 1.0, np.float32)
     bi = np.nonzero(near)
     pts = lo + np.stack(bi, 1) * res
-    tree = cKDTree(mid)
-    d1, _ = tree.query(pts, workers=-1, distance_upper_bound=band * 1.5)
+    f1 = rim.field(pts)
     pts[:, 0] *= -1
-    d2, _ = tree.query(pts, workers=-1, distance_upper_bound=band * 1.5)
-    D[bi] = np.minimum(0.5 * (np.minimum(d1, band) + np.minimum(d2, band)), band)
-    del pts, d1, d2, near, occ
-    D = ndimage.gaussian_filter(D, smooth_mm / res)
-    log("distance field done")
-    v, f, _, _ = measure.marching_cubes(D, level=half, spacing=(res, res, res))
+    f2 = rim.field(pts)
+    F[bi] = np.clip(0.5 * (f1 + f2), -1.0, 1.0)
+    del pts, f1, f2, near, bi
+    F = ndimage.gaussian_filter(F, smooth_mm / res)
+    log("implicit field done")
+    v, f, _, _ = measure.marching_cubes(F, level=0.0, spacing=(res, res, res))
     m = trimesh.Trimesh(v + lo, f, process=True)
     if m.volume < 0:
         m.invert()
@@ -275,10 +487,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scan", required=True, help="背面シェルのスキャン STL")
     ap.add_argument("--out", default="output_scan")
-    ap.add_argument("--res", type=float, default=0.3)
+    ap.add_argument("--res", type=float, default=0.25)
     ap.add_argument("--wall", type=float, default=0.0, help="肉厚 mm（0 = スキャンから計測した中央値）")
     ap.add_argument("--samples", type=int, default=6000000, help="スキャン表面の計測点数")
     ap.add_argument("--max-tilt", type=float, default=60.0, help="可視判定に使う視線の最大傾き（度）")
+    ap.add_argument("--no-clips", action="store_true", help="ツメを付けない")
     ap.add_argument("--no-bosses", action="store_true", help="ネジ座・筒ボスを付けない")
     ap.add_argument("--simplify-tol", type=float, default=0.02, help="メッシュ間引きの許容誤差 mm")
     args = ap.parse_args()
@@ -300,7 +513,20 @@ def main():
     log(f"screw-axis tilt {np.degrees(tilt):.1f} deg; aligned bounds {p.min(0).round(2)} .. {p.max(0).round(2)}")
 
     outer = classify_outer(p, n, view_dirs(args.max_tilt))
-    log(f"outer candidates {outer.sum():,} / {len(p):,}")
+    n0 = int(outer.sum())
+    # 前側へ回り込む外面（グリップ先端など）: 側方〜やや前方から見え、凸包の表面上にある点を
+    # 既存の外面から連続性でたどって追加する
+    wide = classify_outer(p, n, view_dirs(135.0, rings=(75.0, 90.0, 105.0, 120.0, 135.0))) & ~outer
+    cand_idx = np.nonzero(wide)[0]
+    ok = on_convex_hull(p, p[cand_idx], n[cand_idx], tol=3.0, min_dot=0.3)
+    cand_idx = cand_idx[ok]
+    n_hull = len(cand_idx)
+    cand_idx = cand_idx[is_thin_wall(cKDTree(p), n, p[cand_idx], n[cand_idx])]
+    cand = np.zeros(len(p), bool)
+    cand[cand_idx] = True
+    log(f"wrap-around candidates {int(wide.sum()):,} -> {n_hull:,} on the convex hull -> {len(cand_idx):,} thin-wall")
+    outer = grow_skin(p, n, outer, cand)
+    log(f"outer candidates {n0:,} / {len(p):,}; +{int(outer.sum()) - n0:,} by continuity growth")
     th = measure_wall(p, n, outer)
     wall = args.wall or float(np.median(th))
     log(f"wall thickness: n={len(th)} median {np.median(th):.2f}  p10 {np.percentile(th, 10):.2f}  "
@@ -314,9 +540,9 @@ def main():
     keep = keep_main_cluster(po)
     po, no = po[keep], no[keep]
     log(f"outer points after cluster/opening filter {len(po):,}")
-    mid = po - no * (wall / 2)
-
-    shell = build_shell(mid, wall, args.res)
+    rim = RimModel(po, no, wall)
+    rim.measure(p, n)
+    shell = build_shell(rim, args.res)
     parts = shell.split(only_watertight=False)
     if len(parts) > 1:
         parts = sorted(parts, key=lambda q: len(q.faces), reverse=True)
@@ -330,6 +556,18 @@ def main():
     sites = screw_sites(p, n, outer)
     for x, y, zo, kind in sites:
         log(f"screw {kind}: x {x:+.2f}  y {y:.2f}  outer z {zo:.2f}")
+    if not args.no_clips:
+        z_datum = next(zo for _, _, zo, kind in sites if kind == "upper")
+        clips = clip_solids(z_datum)
+        cm = clips.to_mesh()
+        cv = trimesh.Trimesh(np.asarray(cm.vert_properties)[:, :3], np.asarray(cm.tri_verts), process=False)
+        cu, ch, _ = rim.coords(trimesh.sample.sample_surface(cv, 40000, seed=0)[0])
+        cu = cu[ch < 0]                                    # 縁より下（壁に埋まる部分）だけを見る
+        ov = min((man ^ c).volume() for c in clips.decompose())
+        log(f"clips: volume {clips.volume():.0f} mm^3; depth below outer surface min {cu.min():.2f} mm "
+            f"({'OK' if cu.min() > 0.0 else 'WARNING: pokes through the outer surface'}); "
+            f"smallest root overlap with the wall {ov:.1f} mm^3 ({'OK' if ov > 3 else 'WARNING: weak root'})")
+        man = man + clips
     if not args.no_bosses:
         man = add_screw_features(man, sites)
         parts = sorted(man.decompose(), key=lambda q: q.volume(), reverse=True)
